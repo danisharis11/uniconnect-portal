@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 
 import {
+  getGroqApiKeys,
   getServerEnv,
   isSupabaseConfigured,
   isSupabaseServiceConfigured,
@@ -15,12 +16,15 @@ export async function GET() {
   let schemaReady = false
   let resendConfigured = false
   let groqConfigured = false
+  let groqKeyCount = 0
 
   if (publicReady) {
     try {
       const env = getServerEnv()
+      const groqKeys = getGroqApiKeys()
       resendConfigured = Boolean(env.RESEND_API_KEY)
-      groqConfigured = Boolean(env.GROQ_API_KEY)
+      groqKeyCount = groqKeys.length
+      groqConfigured = groqKeyCount > 0
 
       const authRes = await fetch(`${env.NEXT_PUBLIC_SUPABASE_URL}/auth/v1/settings`, {
         headers: { apikey: env.NEXT_PUBLIC_SUPABASE_ANON_KEY },
@@ -47,5 +51,6 @@ export async function GET() {
     databaseSchemaReady: schemaReady,
     resendConfigured,
     groqConfigured,
+    groqKeyCount,
   })
 }

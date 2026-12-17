@@ -1,7 +1,7 @@
 import "server-only"
-import Groq from "groq-sdk"
 
-import { getServerEnv, isSupabaseConfigured, isSupabaseServiceConfigured } from "@/lib/env"
+import { runGroqChatCompletion } from "@/lib/ai/groq-pool"
+import { getGroqApiKeys, isSupabaseConfigured, isSupabaseServiceConfigured } from "@/lib/env"
 import type { AuthenticatedContext } from "@/lib/security/authz"
 import { createServerSupabase, createServiceSupabase } from "@/lib/supabase/server"
 import type { ChatApiResponse, ChatScopeRole, ChatTurn, PublicNotice } from "@/lib/types"
@@ -108,7 +108,7 @@ function scrubSensitiveOutput(reply: string): string {
   return reply
     .replace(/\b(?:gsk|re|sk|sb_secret)_[A-Za-z0-9_-]{12,}\b/g, "[REDACTED]")
     .replace(/\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED-TOKEN]")
-    .replace(/SUPABASE_SERVICE_ROLE_KEY|SESSION_HMAC_SECRET|RESEND_API_KEY|GROQ_API_KEY/g, "[SERVER-SECRET]")
+    .replace(/SUPABASE_SERVICE_ROLE_KEY|SESSION_HMAC_SECRET|RESEND_API_KEY|GROQ_API(?:_KEY|\d+)/g, "[SERVER-SECRET]")
 }
 
 function detectPolicyViolation(
@@ -474,9 +474,8 @@ export async function runRoleScopedAssistant(params: {
     : null
 
   const fallbackReply = buildDeterministicReply(sanitized, context)
-  const env = getServerEnv()
 
-  if (!env.GROQ_API_KEY) {
+  if (getGroqApiKeys().length === 0) {
     return {
       response: {
         reply: fallbackReply,
@@ -490,16 +489,14 @@ export async function runRoleScopedAssistant(params: {
   }
 
   try {
-    const groq = new Groq({ apiKey: env.GROQ_API_KEY })
     const safeHistory = params.history.slice(-6).map((turn) => ({
       role: turn.role,
       content: scrubPiiFromInput(turn.content).sanitized.slice(0, 600),
     }))
 
-    const completion = await groq.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
+    const completion = await runGroqChatCompletion({
       temperature: 0.25,
-      max_tokens: 420,
+      maxTokens: 480,
       messages: [
         { role: "system", content: buildSystemPrompt(context) },
         ...safeHistory,
@@ -507,7 +504,7 @@ export async function runRoleScopedAssistant(params: {
       ],
     })
 
-    const rawReply = completion.choices[0]?.message?.content?.trim()
+    const rawReply = completion?.content?.trim()
     if (!rawReply) {
       return {
         response: {

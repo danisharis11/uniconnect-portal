@@ -11,6 +11,13 @@ const forbiddenMarkers = [
   "SUPABASE_SERVICE_ROLE_KEY",
   "RESEND_API_KEY",
   "GROQ_API_KEY",
+  "GROQ_API1",
+  "GROQ_API2",
+  "GROQ_API3",
+  "GROQ_API4",
+  "GROQ_API5",
+  "GROQ_API6",
+  "GROQ_API7",
   "SESSION_HMAC_SECRET",
   "service_role",
 ]

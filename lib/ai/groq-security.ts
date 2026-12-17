@@ -1,8 +1,8 @@
 import "server-only"
-import Groq from "groq-sdk"
 import { z } from "zod"
 
-import { getServerEnv } from "@/lib/env"
+import { runGroqChatCompletion } from "@/lib/ai/groq-pool"
+import { getGroqApiKeys } from "@/lib/env"
 import type {
   AuditLogEntry,
   IntakeCheckResult,
@@ -13,14 +13,14 @@ import { REQUEST_CATEGORIES } from "@/lib/validators/schemas"
 
 const triageSchema = z.object({
   riskLevel: z.enum(["Low", "Elevated", "High"]),
-  summary: z.string().min(10).max(500),
+  summary: z.string().min(10).max(600),
   findings: z
     .array(
       z.object({
-        pattern: z.string().min(3).max(120),
+        pattern: z.string().min(3).max(160),
         severity: z.enum(["Low", "Medium", "High"]),
-        evidence: z.string().min(3).max(200),
-        recommendedAction: z.string().min(5).max(220),
+        evidence: z.string().min(3).max(320),
+        recommendedAction: z.string().min(5).max(320),
       })
     )
     .max(5),
@@ -28,9 +28,41 @@ const triageSchema = z.object({
 
 const intakeAiSchema = z.object({
   suggestedCategory: z.enum(REQUEST_CATEGORIES),
-  warnings: z.array(z.string().max(180)).max(4),
-  guidance: z.string().min(10).max(280),
+  warnings: z.array(z.string().min(3).max(220)).max(4),
+  guidance: z.string().min(10).max(320),
 })
+
+function clampText(value: unknown, maxLen: number): string {
+  if (typeof value !== "string") return ""
+  const clean = value.replace(/\s+/g, " ").trim()
+  if (clean.length <= maxLen) return clean
+  const sliced = clean.slice(0, maxLen - 3)
+  const lastSpace = sliced.lastIndexOf(" ")
+  const cut = lastSpace > maxLen * 0.6 ? sliced.slice(0, lastSpace) : sliced
+  return `${cut.replace(/[.,;:\s]+$/, "")}...`
+}
+
+function normalizeRiskLevel(value: unknown, fallback: "Low" | "Elevated" | "High"): "Low" | "Elevated" | "High" {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : ""
+  if (v === "low" || v === "minimal" || v === "normal") return "Low"
+  if (v === "elevated" || v === "medium" || v === "moderate") return "Elevated"
+  if (v === "high" || v === "critical" || v === "severe") return "High"
+  return fallback
+}
+
+function normalizeSeverity(value: unknown): "Low" | "Medium" | "High" {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : ""
+  if (v === "high" || v === "critical" || v === "severe") return "High"
+  if (v === "medium" || v === "moderate" || v === "elevated") return "Medium"
+  return "Low"
+}
+
+function normalizeCategory(value: unknown, fallback: RequestCategory): RequestCategory {
+  if (typeof value !== "string") return fallback
+  const needle = value.trim().toLowerCase()
+  const matched = REQUEST_CATEGORIES.find((c) => c.toLowerCase() === needle)
+  return matched ?? fallback
+}
 
 function deterministicTriage(logs: AuditLogEntry[]): SecurityTriageReport {
   const deniedCount = logs.filter((l) => l.outcome === "DENIED").length
@@ -86,10 +118,9 @@ function deterministicTriage(logs: AuditLogEntry[]): SecurityTriageReport {
 }
 
 export async function triageAuditLogs(logs: AuditLogEntry[]): Promise<SecurityTriageReport> {
-  const env = getServerEnv()
   const baseline = deterministicTriage(logs)
 
-  if (!env.GROQ_API_KEY || logs.length === 0) {
+  if (getGroqApiKeys().length === 0 || logs.length === 0) {
     return baseline
   }
 
@@ -103,17 +134,15 @@ export async function triageAuditLogs(logs: AuditLogEntry[]): Promise<SecurityTr
   }))
 
   try {
-    const groq = new Groq({ apiKey: env.GROQ_API_KEY })
-    const completion = await groq.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
+    const completion = await runGroqChatCompletion({
       temperature: 0.1,
-      max_tokens: 550,
-      response_format: { type: "json_object" },
+      maxTokens: 1024,
+      jsonMode: true,
       messages: [
         {
           role: "system",
           content:
-            'You are a university SOC analyst triaging anonymised portal audit logs. Return strictly JSON matching {"riskLevel":"Low"|"Elevated"|"High","summary":"string","findings":[{"pattern":"string","severity":"Low"|"Medium"|"High","evidence":"string","recommendedAction":"string"}]}. Keep findings concise, factual and grounded only in the supplied events.',
+            'You are a university SOC analyst triaging anonymised portal audit logs. Return strictly JSON matching {"riskLevel":"Low"|"Elevated"|"High","summary":"string","findings":[{"pattern":"string","severity":"Low"|"Medium"|"High","evidence":"string","recommendedAction":"string"}]}. Keep findings concise (max 5 findings, under 180 chars per field), factual and grounded only in the supplied events.',
         },
         {
           role: "user",
@@ -122,11 +151,29 @@ export async function triageAuditLogs(logs: AuditLogEntry[]): Promise<SecurityTr
       ],
     })
 
-    const raw = completion.choices[0]?.message?.content
-    if (!raw) {
+    if (!completion?.content) {
       return baseline
     }
-    const parsed = triageSchema.safeParse(JSON.parse(raw))
+    const rawJson = JSON.parse(completion.content) as Record<string, unknown>
+    const rawFindings = Array.isArray(rawJson.findings) ? rawJson.findings : []
+    const normalized = {
+      riskLevel: normalizeRiskLevel(rawJson.riskLevel, baseline.riskLevel),
+      summary: clampText(rawJson.summary, 600),
+      findings: rawFindings
+        .slice(0, 5)
+        .filter((f): f is Record<string, unknown> => typeof f === "object" && f !== null)
+        .map((f) => ({
+          pattern: clampText(f.pattern, 160),
+          severity: normalizeSeverity(f.severity),
+          evidence: clampText(f.evidence, 320),
+          recommendedAction: clampText(f.recommendedAction, 320),
+        }))
+        .filter(
+          (f) => f.pattern.length >= 3 && f.evidence.length >= 3 && f.recommendedAction.length >= 5
+        ),
+    }
+
+    const parsed = triageSchema.safeParse(normalized)
     if (!parsed.success) {
       return baseline
     }
@@ -185,20 +232,17 @@ export async function checkStudentIntake(
   description: string
 ): Promise<IntakeCheckResult> {
   const baseline = deterministicIntakeCheck(title, description)
-  const env = getServerEnv()
 
   // Skip external API call when local regex already caught raw PII so sensitive text stays local.
-  if (baseline.hasSensitiveWarning || !env.GROQ_API_KEY) {
+  if (baseline.hasSensitiveWarning || getGroqApiKeys().length === 0) {
     return baseline
   }
 
   try {
-    const groq = new Groq({ apiKey: env.GROQ_API_KEY })
-    const completion = await groq.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
+    const completion = await runGroqChatCompletion({
       temperature: 0.1,
-      max_tokens: 260,
-      response_format: { type: "json_object" },
+      maxTokens: 480,
+      jsonMode: true,
       messages: [
         {
           role: "system",
@@ -211,11 +255,21 @@ export async function checkStudentIntake(
       ],
     })
 
-    const raw = completion.choices[0]?.message?.content
-    if (!raw) {
+    if (!completion?.content) {
       return baseline
     }
-    const parsed = intakeAiSchema.safeParse(JSON.parse(raw))
+    const rawJson = JSON.parse(completion.content) as Record<string, unknown>
+    const rawWarnings = Array.isArray(rawJson.warnings) ? rawJson.warnings : []
+    const normalized = {
+      suggestedCategory: normalizeCategory(rawJson.suggestedCategory, baseline.suggestedCategory),
+      warnings: rawWarnings
+        .slice(0, 4)
+        .map((w) => clampText(w, 220))
+        .filter((w) => w.length >= 3),
+      guidance: clampText(rawJson.guidance, 320),
+    }
+
+    const parsed = intakeAiSchema.safeParse(normalized)
     if (!parsed.success) {
       return baseline
     }
