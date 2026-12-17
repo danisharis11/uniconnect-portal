@@ -43,7 +43,7 @@ function ThemeHotkey() {
         return
       }
 
-      if (event.metaKey || event.ctrlKey || event.altKey) {
+      if (!event.altKey || !event.shiftKey || event.metaKey || event.ctrlKey) {
         return
       }
 
@@ -55,6 +55,7 @@ function ThemeHotkey() {
         return
       }
 
+      event.preventDefault()
       setTheme(resolvedTheme === "dark" ? "light" : "dark")
     }
 
