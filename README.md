@@ -8,7 +8,7 @@ BIT 21403 Fundamentals of Information Security (CyberShield POPBL Submission 4, 
 - Tailwind CSS v4, shadcn/ui Base UI primitives, Phosphor Icons and Recharts
 - Supabase (Auth, PostgreSQL 17 with Row Level Security, private `student-documents` Storage bucket)
 - Resend (Admin Email 2FA 6-digit OTP verification over HTTPS)
-- Groq (`llama-3.3-70b-versatile` optional server-only security log triage and intake privacy check with deterministic local fallback)
+- Groq (`qwen/qwen3.8-27b` with `openai/gpt-oss-20b` fallback and `GROQ_API1`/`GROQ_API2` round-robin rotation; optional server-only security log triage, role-scoped chat and intake privacy check with deterministic local fallback)
 - Zod 4.6 (server-side schema validation)
 
 ## Security Mechanisms Implemented
@@ -24,7 +24,7 @@ BIT 21403 Fundamentals of Information Security (CyberShield POPBL Submission 4, 
    - Mandatory Admin Email 2FA via Resend using salted SHA-256 OTP hashes, 5-minute expiry, 5-attempt cap and a signed `HttpOnly` 2FA cookie.
 
 3. Supporting Controls (C4, C6 and C7)
-   - `server-only` isolation for `SUPABASE_SERVICE_ROLE_KEY`, `RESEND_API_KEY`, `GROQ_API_KEY` and `SESSION_HMAC_SECRET`, verified by `npm run check:secrets`.
+   - `server-only` isolation for `SUPABASE_SERVICE_ROLE_KEY`, `RESEND_API_KEY`, `GROQ_API1`, `GROQ_API2`, `GROQ_API_KEY` and `SESSION_HMAC_SECRET`, verified by `npm run check:secrets`.
    - Strict HTTP headers (`HSTS`, `CSP`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`) configured in `next.config.ts` with `X-Powered-By` disabled.
    - Append-only `audit_logs` table recording allowed, denied, failed and rate-limited events without storing passwords or medical text.
 
@@ -95,4 +95,4 @@ Re-running `npm run seed` restores all dummy accounts, tickets (`REQ-101`, `REQ-
 - Uses two application roles (`student` and `admin`) and synthetic records only. No real university identity system or live student database is connected.
 - Automated daily database backups require Supabase Pro (`C8` stays design-only in this prototype).
 - Login rate limiting uses database counters on forwarded IP and email hashes rather than an upstream edge WAF.
-- When `GROQ_API_KEY` is omitted, intake privacy checks and audit triage run cleanly in deterministic local fallback mode.
+- When `GROQ_API1`, `GROQ_API2` and `GROQ_API_KEY` are omitted, intake privacy checks, chat assistance and audit triage run cleanly in deterministic local fallback mode.
